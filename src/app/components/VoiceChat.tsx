@@ -2,23 +2,42 @@
 
 import { useEffect, useState, useRef } from "react";
 import { Mic, X, LogOut, VolumeX, Volume1 } from "lucide-react";
-import { motion } from "framer-motion";
+import { motion } from "motion/react";
 import { LiveKitRoom } from "@livekit/components-react";
 import "@livekit/components-styles";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
+import { readApiError } from "@/utils/http";
 
 export default function VoiceChat() {
   const [token, setToken] = useState<string>();
   const [userText, setUserText] = useState("");
   const [aiReply, setAiReply] = useState("");
   const [isRecording, setIsRecording] = useState(false);
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const router = useRouter();
-  // Add a new state for incoming audio
   const [isIncomingMuted, setIsIncomingMuted] = useState(false);
 
-  // Toggle function
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const audioUrlRef = useRef<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cancelledRef = useRef(false);
+
+  const router = useRouter();
+  const liveKitServerUrl = process.env.NEXT_PUBLIC_LIVEKIT_URL;
+
+  const stopMediaTracks = () => {
+    if (stopTimeoutRef.current) {
+      clearTimeout(stopTimeoutRef.current);
+      stopTimeoutRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((track) => track.stop());
+      mediaStreamRef.current = null;
+    }
+  };
+
+  // Toggle incoming audio mute state
   const toggleIncomingMute = () => {
     setIsIncomingMuted((prev) => {
       const newState = !prev;
@@ -31,14 +50,53 @@ export default function VoiceChat() {
   };
 
   useEffect(() => {
+    let active = true;
+
     (async () => {
-      const res = await fetch(
-        `/api/token?room=airoom&username=user-${Date.now()}`
-      );
-      const data = await res.json();
-      setToken(data.token);
+      try {
+        const res = await fetch("/api/token?room=airoom");
+        if (!res.ok) {
+          const message = await readApiError(
+            res,
+            "Failed to initialize voice session."
+          );
+          if (active) {
+            toast.error(message);
+            if (res.status === 401) {
+              router.push("/auth");
+            }
+          }
+          return;
+        }
+
+        const data = (await res.json()) as { token?: string };
+        if (active && data.token) {
+          setToken(data.token);
+        }
+      } catch (err) {
+        console.error("Failed to fetch LiveKit token:", err);
+        if (active) {
+          toast.error("Unable to connect to voice session.");
+        }
+      }
     })();
-  }, []);
+
+    return () => {
+      active = false;
+      stopMediaTracks();
+      if (
+        mediaRecorderRef.current &&
+        mediaRecorderRef.current.state !== "inactive"
+      ) {
+        cancelledRef.current = true;
+        mediaRecorderRef.current.stop();
+      }
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+        audioUrlRef.current = null;
+      }
+    };
+  }, [router]);
 
   const handleAudioUpload = async (blob: Blob) => {
     try {
@@ -49,10 +107,18 @@ export default function VoiceChat() {
         method: "POST",
         body: formData,
       });
-      if (!sttRes.ok) throw new Error("STT failed");
-      const { text } = await sttRes.json();
+      if (!sttRes.ok) {
+        const msg = await readApiError(sttRes, "Speech recognition failed.");
+        toast.error(msg);
+        if (sttRes.status === 401) router.push("/auth");
+        return;
+      }
+      const { text } = (await sttRes.json()) as { text?: string };
+      if (!text?.trim()) {
+        toast.error("Could not detect speech. Please try again.");
+        return;
+      }
       setUserText(text);
-      console.log("STT result:", text);
 
       // Step 2: Groq LLM
       const aiRes = await fetch("/api/groq", {
@@ -60,10 +126,18 @@ export default function VoiceChat() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ text }),
       });
-      if (!aiRes.ok) throw new Error("Groq LLM failed");
-      const { reply } = await aiRes.json();
+      if (!aiRes.ok) {
+        const msg = await readApiError(aiRes, "AI response generation failed.");
+        toast.error(msg);
+        if (aiRes.status === 401) router.push("/auth");
+        return;
+      }
+      const { reply } = (await aiRes.json()) as { reply?: string };
+      if (!reply) {
+        toast.error("Received an empty response.");
+        return;
+      }
       setAiReply(reply);
-      console.log("Groq LLM result:", reply);
 
       // Step 3: Groq TTS
       const ttsRes = await fetch("/api/tts", {
@@ -73,45 +147,92 @@ export default function VoiceChat() {
       });
 
       if (!ttsRes.ok) {
-        toast.error("Out of Token Limit");
-        throw new Error("TTS failed");
+        const msg = await readApiError(ttsRes, "Voice synthesis failed.");
+        toast.error(msg);
+        if (ttsRes.status === 401) router.push("/auth");
+        return;
       }
 
       const audioBuffer = await ttsRes.arrayBuffer();
-      const audioBlob = new Blob([audioBuffer], { type: "audio/mpeg" });
+      const contentType = ttsRes.headers.get("Content-Type") || "audio/wav";
+      const audioBlob = new Blob([audioBuffer], { type: contentType });
+
+      if (audioUrlRef.current) {
+        URL.revokeObjectURL(audioUrlRef.current);
+      }
       const url = URL.createObjectURL(audioBlob);
+      audioUrlRef.current = url;
 
       if (audioRef.current) {
         audioRef.current.src = url;
-        audioRef.current.play();
+        audioRef.current.onended = () => {
+          if (audioUrlRef.current === url) {
+            URL.revokeObjectURL(url);
+            audioUrlRef.current = null;
+          }
+        };
+        await audioRef.current.play();
       }
     } catch (err) {
       console.error("Pipeline error:", err);
+      toast.error("Voice processing error. Please try again.");
     } finally {
       setIsRecording(false);
     }
-    console.log("Pipeline complete");
   };
 
   const recordAndSend = async () => {
+    cancelledRef.current = false;
     setIsRecording(true);
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      mediaStreamRef.current = stream;
       const mediaRecorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = mediaRecorder;
       let chunks: Blob[] = [];
 
-      mediaRecorder.ondataavailable = (e) => chunks.push(e.data);
+      mediaRecorder.ondataavailable = (e) => {
+        if (e.data.size > 0) chunks.push(e.data);
+      };
+
       mediaRecorder.onstop = () => {
+        stopMediaTracks();
+        mediaRecorderRef.current = null;
+
+        if (cancelledRef.current) {
+          chunks = [];
+          setIsRecording(false);
+          return;
+        }
+
         const blob = new Blob(chunks, { type: "audio/webm" });
-        handleAudioUpload(blob);
         chunks = [];
+        void handleAudioUpload(blob);
       };
 
       mediaRecorder.start();
-      setTimeout(() => mediaRecorder.stop(), 9000); // record for 9 seconds
+      stopTimeoutRef.current = setTimeout(() => {
+        if (mediaRecorder.state !== "inactive") {
+          mediaRecorder.stop();
+        }
+      }, 9000);
     } catch (err) {
       console.error("Recording error:", err);
+      stopMediaTracks();
       toast.error("Microphone access denied");
+      setIsRecording(false);
+    }
+  };
+
+  const cancelRecording = () => {
+    cancelledRef.current = true;
+    stopMediaTracks();
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state !== "inactive"
+    ) {
+      mediaRecorderRef.current.stop();
+    } else {
       setIsRecording(false);
     }
   };
@@ -140,23 +261,27 @@ export default function VoiceChat() {
         </p>
         <div className="flex space-x-8">
           <button
+            type="button"
             onClick={recordAndSend}
             disabled={isRecording}
+            aria-label="Start recording"
             className="p-4 rounded-full bg-neutral-800 hover:bg-neutral-700 transition shadow-lg disabled:opacity-50"
           >
             <Mic className="w-6 h-6 text-white" />
           </button>
           <button
-            onClick={() => setIsRecording(false)}
+            type="button"
+            onClick={cancelRecording}
+            aria-label="Cancel recording"
             className="p-4 rounded-full bg-neutral-800 hover:bg-neutral-700 transition shadow-lg"
           >
             <X className="w-6 h-6 text-white" />
           </button>
           <div className="flex space-x-4">
-            {/* Mute buttons */}
-
             <button
+              type="button"
               onClick={toggleIncomingMute}
+              aria-label={isIncomingMuted ? "Unmute voice" : "Mute voice"}
               className="p-4 rounded-full bg-neutral-800 hover:bg-neutral-700 transition shadow-lg"
             >
               {isIncomingMuted ? <VolumeX /> : <Volume1 />}
@@ -165,9 +290,11 @@ export default function VoiceChat() {
         </div>
       </div>
 
-      {/* Settings icon (top-right) */}
+      {/* Exit button (top-right) */}
       <button
+        type="button"
         onClick={() => router.push("/")}
+        aria-label="Return to chat"
         className="absolute top-6 right-6 p-2 rounded-full hover:bg-neutral-800 transition"
       >
         <LogOut />
@@ -183,14 +310,16 @@ export default function VoiceChat() {
       </div>
 
       {/* LiveKit background connection */}
-      <LiveKitRoom
-        className="hidden"
-        token={token}
-        serverUrl={process.env.NEXT_PUBLIC_LIVEKIT_URL}
-        connect={true}
-        video={false}
-        audio={true}
-      />
+      {token && liveKitServerUrl && (
+        <LiveKitRoom
+          className="hidden"
+          token={token}
+          serverUrl={liveKitServerUrl}
+          connect={true}
+          video={false}
+          audio={true}
+        />
+      )}
     </div>
   );
 }

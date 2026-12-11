@@ -1,45 +1,126 @@
 import { NextResponse } from "next/server";
-import Groq from "groq-sdk";
+import type { ChatCompletionMessageParam } from "groq-sdk/resources/chat/completions";
+import { requireAuthAndRateLimit } from "@/utils/apiAuth";
+import {
+  getGroqClient,
+  GROQ_CHAT_MODEL,
+  stripThinkingTags,
+} from "@/utils/groq";
 
-const client = new Groq({
-  apiKey: process.env.GROQ_API_KEY || "",
-});
+const MAX_MESSAGES = 50;
+const MAX_MESSAGE_LENGTH = 16_000;
+const MAX_FILENAME_LENGTH = 255;
+
+interface IncomingMessage {
+  role?: unknown;
+  content?: unknown;
+  fileName?: unknown;
+}
 
 export async function POST(req: Request) {
+  const guard = await requireAuthAndRateLimit(req, "chat");
+  if (!guard.ok) return guard.response;
+
+  let body: { messages?: unknown };
   try {
-    const { messages } = await req.json();
-
-    // Convert messages into plain text (ignore fileUrl/fileName, just describe)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const sanitizedMessages = messages.map((m: any) => {
-      let content = m.content || "";
-      if (m.fileName) {
-        content += `\n\n[User uploaded a file: ${m.fileName}]`;
-      }
-      return { role: m.role, content };
-    });
-
-    const updatedMessages = [
-      {
-        role: "system",
-        content:
-          "You are a helpful assistant. Always respond in one paragraph of 4–6 sentences.",
-      },
-      ...sanitizedMessages,
-    ];
-
-    const completion = await client.chat.completions.create({
-      model: "llama-3.1-8b-instant",
-      messages: updatedMessages,
-    });
-
-    return NextResponse.json(completion.choices[0].message);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  } catch (error: any) {
-    console.error("Groq API error:", error);
+    body = (await req.json()) as { messages?: unknown };
+  } catch {
     return NextResponse.json(
-      { error: error.message || "Unknown server error" },
-      { status: 500 }
+      { error: "Invalid JSON request body." },
+      { status: 400, headers: guard.rateLimitHeaders }
+    );
+  }
+
+  if (!Array.isArray(body.messages) || body.messages.length === 0) {
+    return NextResponse.json(
+      { error: "Messages array is required and must not be empty." },
+      { status: 400, headers: guard.rateLimitHeaders }
+    );
+  }
+
+  if (body.messages.length > MAX_MESSAGES) {
+    return NextResponse.json(
+      { error: `Conversation history cannot exceed ${MAX_MESSAGES} messages.` },
+      { status: 400, headers: guard.rateLimitHeaders }
+    );
+  }
+
+  const sanitizedMessages: ChatCompletionMessageParam[] = [];
+  for (const item of body.messages as IncomingMessage[]) {
+    if (item.role !== "user" && item.role !== "assistant") {
+      return NextResponse.json(
+        { error: "Each message must have role 'user' or 'assistant'." },
+        { status: 400, headers: guard.rateLimitHeaders }
+      );
+    }
+
+    const rawContent =
+      typeof item.content === "string"
+        ? item.content.slice(0, MAX_MESSAGE_LENGTH)
+        : "";
+    let content =
+      item.role === "assistant" ? stripThinkingTags(rawContent) : rawContent;
+
+    if (typeof item.fileName === "string" && item.fileName.trim()) {
+      const safeFileName = item.fileName
+        .replace(/[\r\n\[\]]/g, " ")
+        .trim()
+        .slice(0, MAX_FILENAME_LENGTH);
+      if (safeFileName) {
+        content += `\n\n[User uploaded a file: ${safeFileName}]`;
+      }
+    }
+
+    if (content.trim()) {
+      sanitizedMessages.push({ role: item.role, content });
+    }
+  }
+
+  if (sanitizedMessages.length === 0) {
+    return NextResponse.json(
+      { error: "At least one non-empty message is required." },
+      { status: 400, headers: guard.rateLimitHeaders }
+    );
+  }
+
+  const updatedMessages: ChatCompletionMessageParam[] = [
+    {
+      role: "system",
+      content:
+        "You are a helpful assistant. Always respond in one paragraph of 4–6 sentences.",
+    },
+    ...sanitizedMessages,
+  ];
+
+  try {
+    const client = getGroqClient();
+    const completion = await client.chat.completions.create({
+      model: GROQ_CHAT_MODEL,
+      messages: updatedMessages,
+      temperature: 0.6,
+      max_completion_tokens: 2048,
+      reasoning_format: "hidden",
+    });
+
+    const rawReply = completion.choices[0]?.message?.content;
+    const cleanedReply = rawReply ? stripThinkingTags(rawReply) : "";
+
+    if (!cleanedReply) {
+      return NextResponse.json(
+        { error: "Model returned an empty response. Please try again." },
+        { status: 502, headers: guard.rateLimitHeaders }
+      );
+    }
+
+    return NextResponse.json(
+      { role: "assistant", content: cleanedReply },
+      { headers: guard.rateLimitHeaders }
+    );
+  } catch (error: unknown) {
+    console.error("Groq Chat API error:", error);
+    return NextResponse.json(
+      { error: "Failed to generate chat response." },
+      { status: 500, headers: guard.rateLimitHeaders }
     );
   }
 }

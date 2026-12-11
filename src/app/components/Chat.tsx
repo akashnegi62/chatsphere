@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import Sidebar from "./Sidebar";
+import CodeBlock from "./CodeBlock";
 import { motion } from "motion/react";
 import {
   Plus,
@@ -19,21 +20,23 @@ import {
 import copy from "copy-to-clipboard";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
+import { readApiError } from "@/utils/http";
+import type { Chat, Message, MessageRole, UserProfile } from "@/types/chat";
 import { toast } from "sonner";
-import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
-import { oneDark } from "react-syntax-highlighter/dist/cjs/styles/prism";
 
-interface Message {
-  role: "user" | "assistant";
+interface DbMessageRow {
+  id: string;
+  role: string;
   content: string;
-  fileUrl?: string;
-  fileName?: string;
+  file_url: string | null;
+  file_name: string | null;
+  created_at: string;
 }
 
-interface Chat {
+interface DbChatRow {
   id: string;
   title: string;
-  messages: Message[];
+  messages: DbMessageRow[] | null;
 }
 
 declare global {
@@ -42,47 +45,15 @@ declare global {
   }
 }
 
-// CodeBlock component
-function CodeBlock({ code, language }: { code: string; language: string }) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = () => {
-    copy(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  };
-
-  return (
-    <div className="relative bg-[#1e1e1e] rounded-md my-3 overflow-hidden">
-      <button
-        onClick={handleCopy}
-        className="absolute top-2 right-2 text-xs bg-gray-700 px-2 py-1 rounded hover:bg-gray-600"
-      >
-        {copied ? "Copied!" : "Copy"}
-      </button>
-      <SyntaxHighlighter
-        language={language}
-        style={oneDark}
-        customStyle={{ margin: 0, padding: "1em", fontSize: "0.9rem" }}
-        wrapLines={true}
-        showLineNumbers={true}
-      >
-        {code}
-      </SyntaxHighlighter>
-    </div>
-  );
-}
-
 // Renders text with code blocks
 function renderMessageContent(content: string) {
   const regex = /```([\w-]+)?\s*\n([\s\S]*?)```/g;
   const parts: React.ReactNode[] = [];
   let lastIndex = 0;
-  let match;
+  let match: RegExpExecArray | null;
 
   while ((match = regex.exec(content)) !== null) {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const [fullMatch, lang, code] = match;
+    const [, lang, code] = match;
     const start = match.index;
 
     if (start > lastIndex) {
@@ -122,9 +93,7 @@ export default function ChatSection() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [loading, setLoading] = useState(false);
   const [chats, setChats] = useState<Chat[]>([]);
-  const [user, setUser] = useState<
-    { id: string; email: string; name?: string } | undefined
-  >(undefined);
+  const [user, setUser] = useState<UserProfile | undefined>(undefined);
   const [selectedChatId, setSelectedChatId] = useState<string | null>(null);
   const [selectedFile, setSelectedFile] = useState<{
     fileUrl: string;
@@ -152,6 +121,12 @@ export default function ChatSection() {
   const handleSend = async () => {
     if (!message.trim() && !selectedFile) return;
 
+    if (!user) {
+      toast.error("Please sign in to chat with ChatSphere.");
+      router.push("/auth");
+      return;
+    }
+
     const userMessage: Message = {
       role: "user",
       content: message.trim(),
@@ -162,42 +137,58 @@ export default function ChatSection() {
     let currentChatId = selectedChatId;
     let isNewChat = false;
 
-    // Create chat in DB if logged in and no chat selected
-    if (user && !currentChatId) {
-      const { data: newChat } = await supabase
-        .from("chats")
-        .insert({
-          user_id: user.id,
-          title: userMessage.content.slice(0, 20) || "New Chat",
-        })
-        .select()
-        .single();
-      if (newChat) {
+    try {
+      // Create chat in DB if no chat selected
+      if (!currentChatId) {
+        const { data: newChat, error: chatError } = await supabase
+          .from("chats")
+          .insert({
+            user_id: user.id,
+            title: userMessage.content.slice(0, 20) || "New Chat",
+          })
+          .select()
+          .single();
+
+        if (chatError || !newChat) {
+          console.error("Failed to create chat:", chatError);
+          toast.error("Could not create conversation. Please try again.");
+          return;
+        }
+
         currentChatId = newChat.id;
         setSelectedChatId(currentChatId);
         isNewChat = true;
       }
-    } else if (!user && !currentChatId) {
-      currentChatId = Date.now().toString();
-      setSelectedChatId(currentChatId);
-      isNewChat = true;
-    }
 
-    // Insert user message to DB
-    if (user && currentChatId) {
-      await supabase.from("messages").insert({
-        chat_id: currentChatId,
-        role: userMessage.role,
-        content: userMessage.content,
-        file_url: userMessage.fileUrl,
-        file_name: userMessage.fileName,
-      });
+      // Insert user message to DB
+      if (currentChatId) {
+        const { error: msgError } = await supabase.from("messages").insert({
+          chat_id: currentChatId,
+          role: userMessage.role,
+          content: userMessage.content,
+          file_url: userMessage.fileUrl ?? null,
+          file_name: userMessage.fileName ?? null,
+        });
+
+        if (msgError) {
+          console.error("Failed to save user message:", msgError);
+          toast.error("Failed to save message.");
+          return;
+        }
+      }
+    } catch (err) {
+      console.error("Database error:", err);
+      toast.error("Failed to save conversation.");
+      return;
     }
 
     const updatedMessages: Message[] = [...messages, userMessage];
     setMessages(updatedMessages);
     setMessage("");
     setSelectedFile(null);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
     setLoading(true);
 
     try {
@@ -207,7 +198,19 @@ export default function ChatSection() {
         body: JSON.stringify({ messages: updatedMessages }),
       });
 
-      const data = await res.json();
+      if (!res.ok) {
+        const errorMessage = await readApiError(
+          res,
+          "Failed to get a response from ChatSphere."
+        );
+        toast.error(errorMessage);
+        if (res.status === 401) {
+          router.push("/auth");
+        }
+        return;
+      }
+
+      const data = (await res.json()) as { content?: string };
 
       if (data?.content) {
         const assistantMessage: Message = {
@@ -216,12 +219,15 @@ export default function ChatSection() {
         };
 
         // Insert AI message to DB
-        if (user && currentChatId) {
-          await supabase.from("messages").insert({
+        if (currentChatId) {
+          const { error: aiMsgError } = await supabase.from("messages").insert({
             chat_id: currentChatId,
             role: assistantMessage.role,
             content: assistantMessage.content,
           });
+          if (aiMsgError) {
+            console.error("Failed to save assistant message:", aiMsgError);
+          }
         }
 
         const newMessages: Message[] = [...updatedMessages, assistantMessage];
@@ -246,6 +252,7 @@ export default function ChatSection() {
       }
     } catch (err) {
       console.error("Error calling API:", err);
+      toast.error("Network error while contacting AI service.");
     } finally {
       setLoading(false);
     }
@@ -258,66 +265,80 @@ export default function ChatSection() {
     }
   }, [messages, loading, selectedChatId]);
 
-  // fetch current user
+  // fetch current user and chats
   useEffect(() => {
     const getUserAndChats = async () => {
-      const {
-        data: { user },
-        error,
-      } = await supabase.auth.getUser();
+      try {
+        const {
+          data: { user: authUser },
+          error,
+        } = await supabase.auth.getUser();
 
-      if (error || !user) {
-        setLoading(false);
-        return;
-      }
+        if (error || !authUser) {
+          setLoading(false);
+          return;
+        }
 
-      setUser({
-        id: user.id,
-        email: user.email!,
-        name: user.user_metadata.name,
-      });
-
-      // Fetch chats from supabase
-      const { data: chatsData } = await supabase
-        .from("chats")
-        .select(`
-          id,
-          title,
-          messages (
-            id,
-            role,
-            content,
-            file_url,
-            file_name,
-            created_at
-          )
-        `)
-        .order("created_at", { ascending: false });
-
-      if (chatsData) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const formattedChats: Chat[] = chatsData.map((c: any) => {
-          const sortedMessages = (c.messages || []).sort(
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (a: any, b: any) =>
-              new Date(a.created_at).getTime() - new Date(b.created_at).getTime()
-          );
-          return {
-            id: c.id,
-            title: c.title,
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            messages: sortedMessages.map((m: any) => ({
-              id: m.id,
-              role: m.role,
-              content: m.content,
-              fileUrl: m.file_url,
-              fileName: m.file_name,
-            })),
-          };
+        setUser({
+          id: authUser.id,
+          email: authUser.email ?? "",
+          name:
+            typeof authUser.user_metadata?.name === "string"
+              ? authUser.user_metadata.name
+              : undefined,
         });
-        setChats(formattedChats);
+
+        const { data: chatsData, error: chatsError } = await supabase
+          .from("chats")
+          .select(
+            `
+            id,
+            title,
+            messages (
+              id,
+              role,
+              content,
+              file_url,
+              file_name,
+              created_at
+            )
+          `
+          )
+          .order("created_at", { ascending: false });
+
+        if (chatsError) {
+          console.error("Failed to fetch chats:", chatsError);
+          toast.error("Could not load chat history.");
+          setLoading(false);
+          return;
+        }
+
+        if (chatsData) {
+          const formattedChats: Chat[] = (chatsData as DbChatRow[]).map((c) => {
+            const sortedMessages = [...(c.messages ?? [])].sort(
+              (a, b) =>
+                new Date(a.created_at).getTime() -
+                new Date(b.created_at).getTime()
+            );
+            return {
+              id: c.id,
+              title: c.title,
+              messages: sortedMessages.map((m) => ({
+                id: m.id,
+                role: (m.role === "assistant" ? "assistant" : "user") as MessageRole,
+                content: m.content,
+                fileUrl: m.file_url ?? undefined,
+                fileName: m.file_name ?? undefined,
+              })),
+            };
+          });
+          setChats(formattedChats);
+        }
+      } catch (err) {
+        console.error("Failed to initialize chat session:", err);
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     };
 
     getUserAndChats();
@@ -329,6 +350,67 @@ export default function ChatSection() {
       router.push("/auth");
     } else {
       router.push("/voice");
+    }
+  };
+
+  const handleSpeak = async (text: string) => {
+    if (!user) {
+      toast.error("Please sign in to use text-to-speech.");
+      router.push("/auth");
+      return;
+    }
+
+    if (window.audio && !window.audio.paused) {
+      window.audio.pause();
+      window.audio.currentTime = 0;
+      setIsSpeaking(false);
+      return;
+    }
+
+    let objectUrl: string | null = null;
+    try {
+      setLoadingTTS(true);
+      const res = await fetch("/api/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+
+      if (!res.ok) {
+        const errorMessage = await readApiError(res, "Text-to-speech failed.");
+        toast.error(errorMessage);
+        if (res.status === 401) {
+          router.push("/auth");
+        }
+        return;
+      }
+
+      const blob = await res.blob();
+      objectUrl = URL.createObjectURL(blob);
+      const audio = new Audio(objectUrl);
+      window.audio = audio;
+
+      const cleanupUrl = () => {
+        setIsSpeaking(false);
+        if (objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          objectUrl = null;
+        }
+      };
+
+      audio.onended = cleanupUrl;
+      audio.onerror = cleanupUrl;
+
+      setLoadingTTS(false);
+      setIsSpeaking(true);
+      await audio.play();
+    } catch (err) {
+      console.error("TTS error:", err);
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      setLoadingTTS(false);
+      setIsSpeaking(false);
     }
   };
 
@@ -352,7 +434,7 @@ export default function ChatSection() {
         <div className="flex-1 overflow-y-auto px-4 py-20 md:px-12 lg:px-24 lg:py-20 xl:px-80 space-y-4">
           {messages.map((m, i) => (
             <div
-              key={i}
+              key={m.id ?? i}
               className={`group relative flex ${
                 m.role === "user" ? "justify-end" : "justify-start"
               }`}
@@ -376,6 +458,7 @@ export default function ChatSection() {
                         alt={m.fileName}
                         height={200}
                         width={200}
+                        unoptimized
                         className="rounded-lg max-h-48 object-cover"
                       />
                     ) : (
@@ -395,6 +478,7 @@ export default function ChatSection() {
                   <div className="flex items-center space-x-3 mt-4 text-gray-400">
                     {/* Copy */}
                     <button
+                      type="button"
                       onClick={() => {
                         copy(m.content || "");
                         setReactions((prev) => ({
@@ -421,6 +505,7 @@ export default function ChatSection() {
 
                     {/* Like */}
                     <motion.button
+                      type="button"
                       whileTap={{ scale: 0.9 }}
                       animate={
                         reactions[i]?.like
@@ -448,6 +533,7 @@ export default function ChatSection() {
 
                     {/* Dislike */}
                     <motion.button
+                      type="button"
                       whileTap={{ scale: 0.9 }}
                       animate={
                         reactions[i]?.dislike
@@ -477,46 +563,9 @@ export default function ChatSection() {
 
                     {/* Speak */}
                     <button
-                      onClick={async () => {
-                        if (window.audio && !window.audio.paused) {
-                          window.audio.pause();
-                          window.audio.currentTime = 0;
-                          setIsSpeaking(false);
-                          return;
-                        }
-
-                        try {
-                          setLoadingTTS(true);
-                          const res = await fetch("/api/speak", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ text: m.content }),
-                          });
-
-                          if (!res.ok) {
-                            toast.error("Out of Token Limit");
-                            throw new Error("TTS request failed");
-                          }
-
-                          const blob = await res.blob();
-                          const url = URL.createObjectURL(blob);
-                          const audio = new Audio(url);
-                          window.audio = audio;
-
-                          setLoadingTTS(false);
-                          setIsSpeaking(true);
-                          audio.play();
-
-                          audio.onended = () => {
-                            setIsSpeaking(false);
-                            URL.revokeObjectURL(url);
-                          };
-                        } catch (err) {
-                          console.error("TTS error:", err);
-                          setLoadingTTS(false);
-                          setIsSpeaking(false);
-                        }
-                      }}
+                      type="button"
+                      onClick={() => handleSpeak(m.content)}
+                      title="Listen"
                     >
                       {loadingTTS ? (
                         <Loader2 className="w-4 h-4 animate-spin text-white" />
@@ -563,6 +612,7 @@ export default function ChatSection() {
                   alt={selectedFile.fileName}
                   height={60}
                   width={60}
+                  unoptimized
                   className="rounded-md object-cover"
                 />
               ) : (
@@ -571,8 +621,12 @@ export default function ChatSection() {
                 </span>
               )}
               <button
+                type="button"
                 className="text-red-400 hover:text-red-600"
-                onClick={() => setSelectedFile(null)}
+                onClick={() => {
+                  URL.revokeObjectURL(selectedFile.fileUrl);
+                  setSelectedFile(null);
+                }}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -587,8 +641,12 @@ export default function ChatSection() {
                 onChange={(e) => {
                   if (e.target.files?.length) {
                     const file = e.target.files[0];
+                    if (selectedFile?.fileUrl) {
+                      URL.revokeObjectURL(selectedFile.fileUrl);
+                    }
                     const fileUrl = URL.createObjectURL(file);
                     setSelectedFile({ fileUrl, fileName: file.name });
+                    e.target.value = "";
                   }
                 }}
                 className="hidden"
@@ -609,7 +667,6 @@ export default function ChatSection() {
                   e.preventDefault();
                   handleSend();
                 }
-                // No need to handle Shift+Enter. Textarea handles it by default.
               }}
               rows={1}
               style={{
@@ -623,16 +680,20 @@ export default function ChatSection() {
 
             <div className="flex gap-3 lg:gap-2 lg:bg-[#181818] rounded-2xl lg:px-4 lg:py-1">
               <button
+                type="button"
                 onClick={handlePush}
                 className="p-1 rounded-lg hover:bg-[#30302e] disabled:opacity-50"
+                title="Voice Chat"
               >
                 <Mic className="w-5 h-5 lg:w-5 lg:h-5 text-white" />
               </button>
 
               <button
+                type="button"
                 onClick={handleSend}
                 disabled={loading}
                 className="p-1 rounded-lg hover:bg-[#30302e] disabled:opacity-50"
+                title="Send message"
               >
                 <SendHorizontal className="w-5 h-5 lg:w-5 lg:h-5 text-white" />
               </button>

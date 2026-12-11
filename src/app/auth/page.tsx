@@ -291,11 +291,12 @@ export default function AuthPage() {
             {mode === "login" && (
               <div className="mt-2 text-center">
                 <button
+                  type="button"
                   onClick={handleForgotPassword}
                   disabled={resetLoading}
                   className="flex items-center justify-center gap-2 mx-auto text-[#123b65] text-sm underline cursor-pointer disabled:opacity-50"
                 >
-                  {resetLoading ? "Forgot password?" : "Forgot password?"}
+                  Forgot password?
                   {resetLoading && <Loader2 className="h-4 w-4 animate-spin" />}
                 </button>
               </div>

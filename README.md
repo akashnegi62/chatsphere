@@ -1,247 +1,274 @@
-✨ ChatSphere
+# ChatSphere
 
-Your AI-powered conversation companion.
+An AI-powered text and voice conversation web application built with Next.js, React, TypeScript, Groq, LiveKit, and Supabase.
 
-ChatSphere is a modern AI chat application built with Next.js, React, TypeScript, Groq, and Supabase. It provides an interactive conversational experience with AI-generated responses, voice interaction, chat history, and user authentication.
+## Features
 
-🌐 Live Demo: ChatSphere
+- **AI Text Chat (`qwen/qwen3.8-27b`)**: Multi-turn conversations powered by Groq's `qwen/qwen3.8-27b` model via `/api/chat` with `reasoning_format: "hidden"` and `<think>` tag stripping for clean chat rendering.
+- **Voice Chat Pipeline (`/voice`)**:
+  - Microphone capture (9-second recording window with cancel support)
+  - Speech-to-Text via `/api/stt` using Groq `whisper-large-v3-turbo`
+  - Fast short-form AI replies via `/api/groq` using `qwen/qwen3.8-27b` (`reasoning_effort: "none"`)
+  - Text-to-Speech synthesis via `/api/tts` using Groq `canopylabs/orpheus-v1-english` (WAV output)
+  - LiveKit room session token generation via `/api/token`
+- **Inline Message Text-to-Speech**: Listen to assistant responses in the main chat via `/api/speak` (`canopylabs/orpheus-v1-english`).
+- **Supabase Authentication**:
+  - Email/password sign-up and sign-in (`/auth`)
+  - Google and GitHub OAuth (`/auth/callback`)
+  - Password reset flow (`/reset-password`)
+  - Middleware session refresh and `/voice` route protection (`src/middleware.ts`, `src/utils/supabase/middleware.ts`)
+- **Persistent Chat History**: Create, search, select, rename, and delete conversations stored in Supabase (`chats` and `messages` tables).
+- **Rich Chat UI**: Syntax-highlighted code blocks with copy button, message copy/like/dislike actions, attachment filename context & local preview, and `sonner` toast notifications.
+- **Authenticated & Rate-Limited APIs**: Every `/api/*` endpoint verifies the Supabase user session and enforces an in-memory sliding-window rate limit keyed by Supabase user ID (with IP fallback).
 
-🚀 Features
-AI-Powered Conversations: Get intelligent responses powered by Groq's Llama 3.1 model.
-User Authentication: Sign up and log in using email and password.
-Social Authentication: Sign in with Google and GitHub.
-Chat History: Save and access previous conversations.
-Chat Management: Create, search, rename, and delete conversations.
-Voice Interaction: Interact with ChatSphere using your microphone.
-Text-to-Speech: Listen to AI-generated responses using Groq's speech generation.
-Speech-to-Text: Convert voice input into text for AI processing.
-Code Highlighting: Display code snippets with syntax highlighting and line numbers.
-Copy Responses: Easily copy AI-generated messages and code snippets.
-Message Feedback: Like or dislike AI responses.
-File Attachments: Select files and display attachment previews in conversations.
-Responsive UI: Enjoy a clean interface across desktop and mobile devices.
-Smooth Animations: Interactive UI animations powered by Motion.
-🛠️ Tech Stack
-Technology	Purpose
-Next.js 16	React framework
-React 19	UI development
-TypeScript	Type safety
-Tailwind CSS 4	Styling
-Supabase	Authentication and database
-Groq API	AI-powered responses
-Llama 3.1	Language model
-Groq Orpheus	Text-to-speech
-LiveKit	Real-time audio connectivity
-Lucide React	Icons
-Motion	UI animations
-React Syntax Highlighter	Code highlighting
-Sonner	Notifications
-📸 Application Overview
+## Tech Stack
 
-ChatSphere provides a conversational interface with:
+| Technology | Purpose |
+| --- | --- |
+| Next.js 16 (App Router) | Full-stack React framework & API routes |
+| React 19 & TypeScript | UI components and static type safety |
+| Tailwind CSS 4 | Styling |
+| Supabase (`@supabase/ssr`, `@supabase/supabase-js`) | Authentication, session middleware, and Postgres storage |
+| Groq SDK (`groq-sdk`) | LLM (`qwen/qwen3.8-27b`), STT (`whisper-large-v3-turbo`), TTS (`canopylabs/orpheus-v1-english`) |
+| LiveKit (`livekit-server-sdk`, `@livekit/components-react`) | Real-time room tokens and voice room connection |
+| Motion (`motion/react`) | UI animations |
+| React Syntax Highlighter | Fenced code block rendering |
+| Sonner | Toast alerts (auth, errors, and HTTP 429 rate-limit notices) |
+| Lucide React & React Icons | Icons |
 
-A sidebar for managing conversations.
-A central chat window for interacting with AI.
-A message composer with attachment selection.
-Response actions for copying, rating, and listening to messages.
-A dedicated voice-chat interface.
-Authentication screens for login and registration.
-⚙️ Getting Started
+## Project Structure
 
-Follow these steps to run ChatSphere locally.
+```text
+chatsphere/
+├── public/
+│   ├── favicon.ico
+│   ├── signin.png
+│   └── signup.png
+├── src/
+│   ├── middleware.ts                     # Invokes Supabase session middleware
+│   ├── types/
+│   │   └── chat.ts                       # Shared Message, Chat, and UserProfile types
+│   ├── utils/
+│   │   ├── apiAuth.ts                    # Shared Supabase auth check + rate-limit guard
+│   │   ├── groq.ts                       # Groq client helper, model constants, <think> tag stripper
+│   │   ├── http.ts                       # Frontend fetch error parser for toast alerts
+│   │   ├── rateLimit.ts                  # In-memory sliding-window rate limiter & 429 helper
+│   │   └── supabase/
+│   │       ├── client.ts                 # Browser Supabase client
+│   │       ├── middleware.ts             # Session refresh & /voice auth redirect
+│   │       └── server.ts                 # Server Component / Route Handler Supabase client
+│   └── app/
+│       ├── globals.css
+│       ├── layout.tsx                    # Root layout with Sonner <Toaster />
+│       ├── page.tsx                      # Home page rendering <Chat />
+│       ├── auth/
+│       │   ├── page.tsx                  # Email/password + Google/GitHub auth UI
+│       │   └── callback/route.ts         # OAuth / email confirmation code exchange
+│       ├── reset-password/
+│       │   └── page.tsx                  # Password update screen
+│       ├── voice/
+│       │   └── page.tsx                  # Protected voice chat page
+│       ├── components/
+│       │   ├── Chat.tsx                  # Main chat window, composer, DB persistence, TTS playback
+│       │   ├── CodeBlock.tsx             # Syntax-highlighted code block with copy button
+│       │   ├── Sidebar.tsx               # Conversation list, search, rename, delete
+│       │   ├── SignOutButton.tsx         # Logout action
+│       │   ├── UserMenu.tsx              # User dropdown menu
+│       │   └── VoiceChat.tsx             # Mic recording, STT -> LLM -> TTS pipeline, LiveKitRoom
+│       └── api/
+│           ├── chat/route.ts             # POST: Multi-turn chat via qwen/qwen3.8-27b
+│           ├── groq/route.ts             # POST: Short voice-chat reply via qwen/qwen3.8-27b
+│           ├── speak/route.ts            # POST: Single-pass TTS (audio/mpeg)
+│           ├── stt/route.ts              # POST: Audio transcription (whisper-large-v3-turbo)
+│           ├── token/route.ts            # GET:  LiveKit JWT access token for authenticated user
+│           └── tts/route.ts              # POST: Chunked TTS (audio/wav)
+├── eslint.config.mjs
+├── next.config.ts
+├── package.json
+├── tsconfig.json
+└── README.md
+```
 
-1. Clone the Repository
-bash
-git clone https://github.com/akashnegi62/chatsphere.git
+## Environment Variables
 
-2. Navigate to the Project
-bash
-cd chatsphere
+Create a `.env.local` file in the project root. Every variable below is referenced in `src/`:
 
-3. Install Dependencies
-
-Using npm:
-
-bash
-npm install
-
-4. Configure Environment Variables
-
-Create a .env.local file in the root directory.
-
-Add the following variables:
-
-env
-# Groq API
+```env
+# Groq API (server-side only — used in src/utils/groq.ts)
 GROQ_API_KEY=your_groq_api_key
 
-# Supabase Configuration
+# Supabase (used in src/utils/supabase/client.ts, server.ts, and middleware.ts)
 NEXT_PUBLIC_SUPABASE_URL=your_supabase_project_url
 NEXT_PUBLIC_SUPABASE_ANON_KEY=your_supabase_anon_key
 
-# LiveKit Configuration
-NEXT_PUBLIC_LIVEKIT_URL=your_livekit_server_url
+# LiveKit (server-side token signing in src/app/api/token/route.ts)
+LIVEKIT_API_KEY=your_livekit_api_key
+LIVEKIT_API_SECRET=your_livekit_api_secret
 
+# LiveKit (client-side room connection in src/app/components/VoiceChat.tsx)
+NEXT_PUBLIC_LIVEKIT_URL=wss://your-livekit-host.livekit.cloud
+```
 
-Important: The voice-chat and authentication API routes may require additional server-side credentials. Configure those according to the environment variables referenced in the respective API routes.
+> **Note:** Never prefix `GROQ_API_KEY`, `LIVEKIT_API_KEY`, or `LIVEKIT_API_SECRET` with `NEXT_PUBLIC_`.
 
-5. Configure Supabase
+## Supabase Database Schema & RLS Policies
 
-Create a Supabase project and configure authentication.
+The frontend (`src/app/components/Chat.tsx` and `src/app/components/Sidebar.tsx`) queries two tables in the `public` schema: `chats` and `messages`.
 
-Enable the following authentication providers if you want social login:
+### Tables & Columns Used
 
-Google
-GitHub
+- **`public.chats`**
+  - `id` (`uuid`, primary key, default `gen_random_uuid()`)
+  - `user_id` (`uuid`, not null, references `auth.users(id)` on delete cascade)
+  - `title` (`text`, not null, default `'New Chat'`)
+  - `created_at` (`timestamptz`, not null, default `now()`)
 
-Configure the required database tables:
+- **`public.messages`**
+  - `id` (`uuid`, primary key, default `gen_random_uuid()`)
+  - `chat_id` (`uuid`, not null, references `public.chats(id)` on delete cascade)
+  - `role` (`text`, not null, check `role in ('user', 'assistant')`)
+  - `content` (`text`, not null)
+  - `file_url` (`text`, nullable)
+  - `file_name` (`text`, nullable)
+  - `created_at` (`timestamptz`, not null, default `now()`)
 
-chats
+### SQL Setup & Row Level Security (RLS)
 
-Column	Description
-id	Unique chat ID
-user_id	Associated user ID
-title	Conversation title
-created_at	Creation timestamp
+Run the following SQL in the Supabase SQL Editor to create the tables, foreign keys, indexes, and RLS policies:
 
-messages
+```sql
+create table if not exists public.chats (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  title text not null default 'New Chat',
+  created_at timestamptz not null default now()
+);
 
-Column	Description
-id	Unique message ID
-chat_id	Associated chat ID
-role	user or assistant
-content	Message content
-file_url	Attachment reference
-file_name	Attachment name
-created_at	Creation timestamp
+create index if not exists chats_user_id_created_at_idx
+  on public.chats (user_id, created_at desc);
 
-Make sure to configure appropriate foreign keys and Row Level Security (RLS) policies so users can access only their own conversations.
+create table if not exists public.messages (
+  id uuid primary key default gen_random_uuid(),
+  chat_id uuid not null references public.chats(id) on delete cascade,
+  role text not null check (role in ('user', 'assistant')),
+  content text not null,
+  file_url text,
+  file_name text,
+  created_at timestamptz not null default now()
+);
 
-6. Run the Development Server
-bash
-npm run dev
+create index if not exists messages_chat_id_created_at_idx
+  on public.messages (chat_id, created_at asc);
 
+alter table public.chats enable row level security;
+alter table public.messages enable row level security;
 
-Open your browser and visit:
+-- Chats policies: users can only read, create, rename, and delete their own chats
+create policy "Users can view own chats"
+  on public.chats for select
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
-text
-http://localhost:3000
+create policy "Users can insert own chats"
+  on public.chats for insert
+  to authenticated
+  with check ((select auth.uid()) = user_id);
 
+create policy "Users can update own chats"
+  on public.chats for update
+  to authenticated
+  using ((select auth.uid()) = user_id)
+  with check ((select auth.uid()) = user_id);
 
-ChatSphere should now be running locally!
+create policy "Users can delete own chats"
+  on public.chats for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);
 
-🎙️ Voice Chat
+-- Messages policies: users can only access/insert messages belonging to their own chats
+create policy "Users can view messages in own chats"
+  on public.messages for select
+  to authenticated
+  using (
+    exists (
+      select 1 from public.chats
+      where chats.id = messages.chat_id
+        and chats.user_id = (select auth.uid())
+    )
+  );
 
-ChatSphere includes a dedicated voice interface.
+create policy "Users can insert messages into own chats"
+  on public.messages for insert
+  to authenticated
+  with check (
+    exists (
+      select 1 from public.chats
+      where chats.id = messages.chat_id
+        and chats.user_id = (select auth.uid())
+    )
+  );
+```
 
-The voice interaction pipeline uses:
+### Authentication Providers
 
-Microphone audio recording.
-Speech-to-text processing.
-Groq-powered AI response generation.
-Text-to-speech audio generation.
-Audio playback.
+In your Supabase Dashboard under **Authentication → Providers / URL Configuration**:
+- Enable **Email** (and optionally **Google** and **GitHub** OAuth).
+- Add redirect URLs for local development and production:
+  - `http://localhost:3000/auth/callback`
+  - `http://localhost:3000/reset-password`
 
-To access voice chat, use the microphone option in the main chat interface.
+## API Rate Limiting
 
-Note: Microphone permissions and the required API credentials must be configured for voice functionality to work correctly.
+All API routes are guarded by `requireAuthAndRateLimit` (`src/utils/apiAuth.ts`), which checks the Supabase session and enforces an in-memory sliding-window rate limit implemented in `src/utils/rateLimit.ts`:
 
-📂 Project Structure
-text
-chatsphere/
-│
-├── public/
-│   ├── signin.png
-│   └── signup.png
-│
-├── src/
-│   ├── app/
-│   │   ├── api/
-│   │   │   ├── chat/
-│   │   │   ├── speak/
-│   │   │   ├── token/
-│   │   │   ├── stt/
-│   │   │   ├── tts/
-│   │   │   └── groq/
-│   │   │
-│   │   ├── auth/
-│   │   ├── voice/
-│   │   ├── components/
-│   │   │   ├── Chat.tsx
-│   │   │   ├── Sidebar.tsx
-│   │   │   ├── VoiceChat.tsx
-│   │   │   └── UserMenu.tsx
-│   │   │
-│   │   └── page.tsx
-│   │
-│   └── utils/
-│       └── supabase/
-│           └── client.ts
-│
-├── .env.local
-├── package.json
-├── tsconfig.json
-├── next.config.ts
-└── README.md
+- **Keying strategy**: `route:user:<supabase_user_id>` for authenticated requests, with `route:ip:<client_ip>` fallback (reading `x-forwarded-for` / `x-real-ip`).
+- **429 Response**: Returns HTTP `429 Too Many Requests` with `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining`, and `X-RateLimit-Reset` headers plus a JSON payload (`{ error, retryAfter }`) displayed by `sonner` toasts on the frontend.
 
+### Default Limits (`RATE_LIMITS` in `src/utils/rateLimit.ts`)
 
-The structure above highlights the main application areas; some files and folders may be omitted for brevity.
+| Endpoint | Route Key | Limit | Window |
+| --- | --- | --- | --- |
+| `POST /api/chat` | `chat` | 20 requests | 60 seconds |
+| `POST /api/groq` | `groq` | 20 requests | 60 seconds |
+| `POST /api/stt` | `stt` | 15 requests | 60 seconds |
+| `POST /api/tts` | `tts` | 15 requests | 60 seconds |
+| `POST /api/speak` | `speak` | 15 requests | 60 seconds |
+| `GET /api/token` | `token` | 10 requests | 60 seconds |
 
-📜 Available Scripts
-Command	Description
-npm run dev	Start development server
-npm run build	Build the application
-npm run start	Start production server
-npm run lint	Run ESLint
-🌍 Deployment
+To adjust limits or window durations, edit the `RATE_LIMITS` object in `src/utils/rateLimit.ts`.
 
-ChatSphere can be deployed using Vercel.
+> **Note:** Because the sliding-window store lives in memory (`globalThis`), limits apply per server process/instance. For multi-instance serverless deployments, replace the store in `src/utils/rateLimit.ts` with a shared backend such as Redis.
 
-Steps:
+## Local Setup
 
-Push your project to GitHub.
-Import the repository into Vercel.
-Configure the required environment variables.
-Deploy the application.
-Configure Supabase authentication redirect URLs for your deployed domain.
+1. **Clone the repository**
+   ```bash
+   git clone https://github.com/akashnegi62/chatsphere.git
+   cd chatsphere
+   ```
 
-Your application will be live!
+2. **Install dependencies**
+   ```bash
+   npm install
+   ```
 
-🔐 Security
-Keep API keys and private credentials out of source control.
-Never expose server-side secrets through NEXT_PUBLIC_ variables.
-Configure Supabase Row Level Security policies.
-Add .env.local to .gitignore.
-Validate and secure API requests before deploying to production.
-🤝 Contributing
+3. **Configure `.env.local`**
+   Add the environment variables listed in [Environment Variables](#environment-variables).
 
-Contributions are welcome!
+4. **Set up Supabase**
+   Run the SQL schema and RLS policies from [Supabase Database Schema & RLS Policies](#supabase-database-schema--rls-policies) and configure auth redirect URLs.
 
-Fork this repository.
-Create a new branch:
-bash
-git checkout -b feature/your-feature
+5. **Run the development server**
+   ```bash
+   npm run dev
+   ```
+   Open [http://localhost:3000](http://localhost:3000) in your browser.
 
-Make your changes.
-Commit your changes:
-bash
-git commit -m "Add: your feature"
+## Available Scripts
 
-Push your branch:
-bash
-git push origin feature/your-feature
-
-Open a Pull Request.
-👨‍💻 Author
-
-Akash Negi
-
-GitHub: @akashnegi62
-Project: ChatSphere
-📄 License
-
-No license is currently specified in this repository. Please contact the repository owner for permission before redistributing or using the project under an assumed open-source license.
-
-⭐ If you like ChatSphere, consider giving this repository a star!
-
-Built with ❤️ using Next.js, Groq, and Supabase.
+| Command | Description |
+| --- | --- |
+| `npm run dev` | Start Next.js development server with Turbopack |
+| `npm run build` | Create production build with Turbopack |
+| `npm run start` | Start production server |
+| `npm run lint` | Run ESLint |

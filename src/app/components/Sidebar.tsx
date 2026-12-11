@@ -13,18 +13,8 @@ import {
 import UserMenu from "./UserMenu";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/utils/supabase/client";
-interface Message {
-  role: "user" | "assistant";
-  content: string;
-  fileUrl?: string;
-  fileName?: string;
-}
-
-interface Chat {
-  id: string;
-  title: string;
-  messages: Message[];
-}
+import type { Chat, Message, UserProfile } from "@/types/chat";
+import { toast } from "sonner";
 
 interface SidebarProps {
   chats: Chat[];
@@ -51,27 +41,33 @@ export default function Sidebar({
   const [popupOpenChatId, setPopupOpenChatId] = useState<string | null>(null);
   const [editingChatId, setEditingChatId] = useState<string | null>(null);
   const [editingChatTitle, setEditingChatTitle] = useState("");
-  const [user, setUser] = useState<
-    { email: string; name?: string } | undefined
-  >(undefined);
+  const [user, setUser] = useState<UserProfile | undefined>(undefined);
   const router = useRouter();
   const supabase = createClient();
 
   useEffect(() => {
     const getUser = async () => {
-      const {
-        data: { user },
-        error,
-      } = await supabase.auth.getUser();
+      try {
+        const {
+          data: { user: authUser },
+          error,
+        } = await supabase.auth.getUser();
 
-      if (error || !user) {
-        return;
+        if (error || !authUser) {
+          return;
+        }
+
+        setUser({
+          id: authUser.id,
+          email: authUser.email ?? "",
+          name:
+            typeof authUser.user_metadata?.name === "string"
+              ? authUser.user_metadata.name
+              : undefined,
+        });
+      } catch (err) {
+        console.error("Failed to fetch user in sidebar:", err);
       }
-
-      setUser({
-        email: user.email!,
-        name: user.user_metadata.name,
-      });
     };
 
     getUser();
@@ -79,7 +75,7 @@ export default function Sidebar({
   }, [router]);
 
   const popupRef = useRef<HTMLDivElement | null>(null);
-  // Close popup only if click outside
+  // Close popup when clicking outside the currently open menu
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (popupRef.current && !popupRef.current.contains(e.target as Node)) {
@@ -111,17 +107,30 @@ export default function Sidebar({
       setEditingChatId(null);
       return;
     }
+
+    const previousChats = chats;
     setChats((prev) =>
       prev.map((c) => (c.id === chatId ? { ...c, title: newTitle } : c))
     );
     setEditingChatId(null);
 
     if (user) {
-      await supabase.from("chats").update({ title: newTitle }).eq("id", chatId);
+      const { error } = await supabase
+        .from("chats")
+        .update({ title: newTitle })
+        .eq("id", chatId)
+        .eq("user_id", user.id);
+
+      if (error) {
+        console.error("Failed to rename chat:", error);
+        setChats(previousChats);
+        toast.error("Failed to rename conversation.");
+      }
     }
   };
 
   const handleDeleteChat = async (chatId: string) => {
+    const previousChats = chats;
     setChats((prev) => prev.filter((c) => c.id !== chatId));
     if (selectedChatId === chatId) {
       setMessages([]);
@@ -131,7 +140,17 @@ export default function Sidebar({
     setEditingChatId(null);
 
     if (user) {
-      await supabase.from("chats").delete().eq("id", chatId);
+      const { error } = await supabase
+        .from("chats")
+        .delete()
+        .eq("id", chatId)
+        .eq("user_id", user.id);
+
+      if (error) {
+        console.error("Failed to delete chat:", error);
+        setChats(previousChats);
+        toast.error("Failed to delete conversation.");
+      }
     }
   };
 
@@ -144,8 +163,10 @@ export default function Sidebar({
       {/* Mobile toggle button */}
       <div className="md:hidden absolute top-4 left-4 z-50">
         <button
+          type="button"
           onClick={() => setSidebarOpen(!sidebarOpen)}
           className="p-2 rounded-lg bg-gray-800 hover:bg-[#181818]"
+          aria-label="Toggle sidebar"
         >
           {sidebarOpen ? (
             <X className="w-6 h-6 text-white" />
@@ -237,15 +258,18 @@ export default function Sidebar({
 
               {/* three-dot menu */}
               {sidebarOpen && (
-                <div className="relative" ref={popupRef}>
+                <div
+                  className="relative"
+                  ref={popupOpenChatId === chat.id ? popupRef : null}
+                >
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       setPopupOpenChatId((prev) =>
                         prev === chat.id ? null : chat.id
                       );
                     }}
-                    // 👇 Always visible on mobile, only visible on hover for md+
                     className="md:opacity-0 md:group-hover:opacity-100 transition-opacity p-1"
                     title="Open menu"
                   >
@@ -256,6 +280,7 @@ export default function Sidebar({
                   {popupOpenChatId === chat.id && (
                     <div className="absolute right-0 mt-2 w-36 bg-[#202120] border border-[#313130] rounded-md shadow-lg z-50">
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           setEditingChatId(chat.id);
@@ -268,6 +293,7 @@ export default function Sidebar({
                       </button>
 
                       <button
+                        type="button"
                         onClick={(e) => {
                           e.stopPropagation();
                           handleDeleteChat(chat.id);

@@ -20,11 +20,13 @@ export default function CodeBlock({ code, language }: CodeBlockProps) {
   };
 
   return (
-    <div className="relative bg-[#1e1e1e] rounded-lg overflow-hidden">
+    <div className="relative bg-[#1e1e1e] rounded-lg my-3 overflow-hidden">
       {/* Copy button */}
       <button
+        type="button"
         onClick={handleCopy}
-        className="absolute top-2 right-2 p-1 rounded bg-[#2d2d2d] hover:bg-[#3a3a3a] text-gray-300"
+        aria-label="Copy code"
+        className="absolute top-2 right-2 p-1 rounded bg-[#2d2d2d] hover:bg-[#3a3a3a] text-gray-300 z-10"
       >
         {copied ? (
           <Check className="w-4 h-4 text-green-400" />
@@ -44,7 +46,6 @@ export default function CodeBlock({ code, language }: CodeBlockProps) {
           padding: "1rem",
           fontSize: "0.85rem",
           background: "transparent",
-          maxWidth: "50%",
         }}
       >
         {code}

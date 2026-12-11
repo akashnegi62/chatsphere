@@ -55,9 +55,10 @@ export default function ResetPasswordPage() {
 
       toast.success("Password updated successfully. Please log in.");
       router.push("/auth");
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    } catch (err: any) {
-      toast.error(err.message || "Something went wrong");
+    } catch (err: unknown) {
+      const message =
+        err instanceof Error ? err.message : "Something went wrong";
+      toast.error(message);
     } finally {
       setLoading(false);
     }
